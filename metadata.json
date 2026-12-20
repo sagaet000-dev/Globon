@@ -1,0 +1,6 @@
+{
+  "name": "Globon",
+  "description": "Globon — A fresh mint-and-white social media experience for visual stories, fanned photo posts, and creator profiles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
