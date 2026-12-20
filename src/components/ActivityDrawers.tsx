@@ -5,6 +5,7 @@ import {
   CheckCheck,
   ChevronLeft,
   ChevronRight,
+  CloudDownload,
   LogOut,
   Moon,
   Send,
@@ -12,6 +13,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import { FirebaseMigrationSummary } from '../utils/firebaseMigration';
 import {
   GlobonMessage,
   GlobonNotification,
@@ -379,6 +381,7 @@ interface MenuDrawerProps {
   isDark: boolean;
   onToggleTheme: () => void;
   onToggleSavedOnly: () => void;
+  onMigrateFirebase?: (onStatus?: (msg: string) => void) => Promise<FirebaseMigrationSummary>;
   onSignOut: () => void;
   onClose: () => void;
 }
@@ -391,10 +394,32 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
   isDark,
   onToggleTheme,
   onToggleSavedOnly,
+  onMigrateFirebase,
   onSignOut,
   onClose,
 }) => {
   const roleLabel = formatRoleLabel(role);
+  const [migrating, setMigrating] = useState(false);
+  const [migrationStatus, setMigrationStatus] = useState<string | null>(null);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
+
+  const handleRunMigration = async () => {
+    if (!onMigrateFirebase || migrating) return;
+    setMigrating(true);
+    setMigrationError(null);
+    setMigrationStatus('Başlatılıyor...');
+    try {
+      const summary = await onMigrateFirebase(setMigrationStatus);
+      setMigrationStatus(
+        `Tamamlandı: ${summary.profiles} profil, ${summary.posts} gönderi, ${summary.stories} hikaye, ${summary.mediaFiles} medya aktarıldı.`
+      );
+    } catch (err) {
+      setMigrationStatus(null);
+      setMigrationError(err instanceof Error ? err.message : 'Aktarım tamamlanamadı.');
+    } finally {
+      setMigrating(false);
+    }
+  };
 
   return (
     <div
@@ -402,7 +427,7 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-[380px] bg-white dark:bg-[#151A22] dark:border dark:border-white/[0.08] rounded-t-[32px] sm:rounded-[32px] overflow-hidden globon-dock-shadow animate-globon-in"
+        className="w-full sm:max-w-[390px] bg-white dark:bg-[#151A22] dark:border dark:border-white/[0.08] rounded-t-[32px] sm:rounded-[32px] overflow-hidden globon-dock-shadow animate-globon-in"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="globon-mint-wash-profile px-6 pt-5 pb-4 flex items-center justify-between">
@@ -432,6 +457,32 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                   ? 'Owner & Admin access active — you can moderate content and manage admins.'
                   : 'Admin access active — you can moderate posts and stories.'}
               </span>
+            </div>
+          )}
+
+          {role === 'owner' && onMigrateFirebase && (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={handleRunMigration}
+                disabled={migrating}
+                className="w-full h-12 px-4 rounded-2xl bg-[#1AD99B] hover:bg-[#14C58C] disabled:opacity-60 flex items-center justify-between text-sm font-bold text-[#14161A] transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <CloudDownload className="w-4 h-4" />
+                  {migrating ? 'Veriler Aktarılıyor...' : 'Eski Firebase Verilerini Aktar'}
+                </span>
+              </button>
+              {migrationStatus && (
+                <p className="px-3 py-2 rounded-xl bg-[#EEFEF8] dark:bg-[#1AD99B]/12 text-[11.5px] font-medium text-[#146B4F] dark:text-[#6AF3CF] leading-snug">
+                  {migrationStatus}
+                </p>
+              )}
+              {migrationError && (
+                <p className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-500/15 text-[11.5px] font-medium text-rose-700 dark:text-rose-400 leading-snug">
+                  {migrationError}
+                </p>
+              )}
             </div>
           )}
 

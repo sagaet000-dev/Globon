@@ -1,34 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  User,
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-} from 'firebase/auth';
-import {
-  Timestamp,
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  increment,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import {
-  OperationType,
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-} from '../firebase';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
+import { isSchemaMissingError, supabase } from '../supabase';
 import {
   GlobonComment,
   GlobonMessage,
@@ -42,10 +14,17 @@ import {
   SCHEMA_LIMITS,
   UserRole,
 } from '../types';
+import {
+  FirebaseMigrationSummary,
+  migrateLegacyFirebaseToSupabase,
+} from '../utils/firebaseMigration';
 
 function toMillis(val: unknown): number {
-  if (val instanceof Timestamp) return val.toMillis();
   if (typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    const parsed = Date.parse(val);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
   return Date.now();
 }
 
@@ -82,10 +61,106 @@ function normalizeMediaKind(val: unknown): MediaKind {
   return val === 'video' ? 'video' : 'image';
 }
 
+function mapProfileRow(row: Record<string, unknown>): GlobonProfile {
+  return {
+    uid: String(row.uid || ''),
+    displayName: String(row.display_name || 'Globon Member'),
+    username: String(row.username || 'member'),
+    bio: String(row.bio || ''),
+    avatarUrl: String(row.avatar_url || ''),
+    avatarKind: normalizeMediaKind(row.avatar_kind),
+    role: normalizeRole(row.role),
+    postsCount: Number(row.posts_count || 0),
+    followersCount: Number(row.followers_count || 0),
+    followingCount: Number(row.following_count || 0),
+    isPublic: Boolean(row.is_public ?? true),
+  };
+}
+
+function mapPostRow(row: Record<string, unknown>): GlobonPost {
+  const images = Array.isArray(row.images) ? row.images.map(String) : [];
+  const rawKinds = Array.isArray(row.media_kinds) ? row.media_kinds : [];
+  const mediaKinds: MediaKind[] = images.map((_, idx) => normalizeMediaKind(rawKinds[idx]));
+  return {
+    id: String(row.id || ''),
+    authorId: String(row.author_id || ''),
+    authorName: String(row.author_name || 'Globon Member'),
+    authorUsername: String(row.author_username || 'member'),
+    authorAvatar: String(row.author_avatar || ''),
+    community: String(row.community || 'globon'),
+    content: String(row.content || ''),
+    mentions: Array.isArray(row.mentions) ? row.mentions.map(String) : [],
+    images,
+    mediaKinds,
+    visibility: 'public',
+    likesCount: Number(row.likes_count || 0),
+    commentsCount: Number(row.comments_count || 0),
+    createdAtMs: toMillis(row.created_at),
+  };
+}
+
+function mapStoryRow(row: Record<string, unknown>): GlobonStory {
+  return {
+    id: String(row.id || ''),
+    authorId: String(row.author_id || ''),
+    authorName: String(row.author_name || 'Globon Member'),
+    authorUsername: String(row.author_username || 'member'),
+    authorAvatar: String(row.author_avatar || ''),
+    mediaUrl: String(row.media_url || ''),
+    mediaKind: normalizeMediaKind(row.media_kind),
+    caption: String(row.caption || ''),
+    visibility: 'public',
+    createdAtMs: toMillis(row.created_at),
+  };
+}
+
+function mapCommentRow(row: Record<string, unknown>): GlobonComment {
+  return {
+    id: String(row.id || ''),
+    postId: String(row.post_id || ''),
+    authorId: String(row.author_id || ''),
+    authorName: String(row.author_name || 'Member'),
+    authorAvatar: String(row.author_avatar || ''),
+    text: String(row.text || ''),
+    createdAtMs: toMillis(row.created_at),
+  };
+}
+
+function mapNotificationRow(row: Record<string, unknown>): GlobonNotification {
+  const rawType = String(row.type || 'like');
+  const type: GlobonNotification['type'] =
+    rawType === 'comment' || rawType === 'follow' || rawType === 'mention' ? rawType : 'like';
+  return {
+    id: String(row.id || ''),
+    recipientId: String(row.recipient_id || ''),
+    actorId: String(row.actor_id || ''),
+    actorName: String(row.actor_name || 'Member'),
+    actorAvatar: String(row.actor_avatar || ''),
+    type,
+    message: String(row.message || ''),
+    read: Boolean(row.read),
+    createdAtMs: toMillis(row.created_at),
+  };
+}
+
+function mapMessageRow(row: Record<string, unknown>): GlobonMessage {
+  return {
+    id: String(row.id || ''),
+    senderId: String(row.sender_id || ''),
+    recipientId: String(row.recipient_id || ''),
+    senderName: String(row.sender_name || 'Member'),
+    senderAvatar: String(row.sender_avatar || ''),
+    text: String(row.text || ''),
+    createdAtMs: toMillis(row.created_at),
+  };
+}
+
 export function useGlobonStore() {
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [needsSchemaSetup, setNeedsSchemaSetup] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -99,120 +174,188 @@ export function useGlobonStore() {
   const [followingIds, setFollowingIds] = useState<Set<string>>(new Set());
   const [savedPostIds, setSavedPostIds] = useState<Set<string>>(new Set());
 
+  const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 2800);
+    }, 3200);
   }, []);
 
-  // Ensure Firestore private user doc, public profile, and Owner/Admin RBAC for @sagaet000
-  const ensureUserProfile = useCallback(async (firebaseUser: User) => {
-    const uid = firebaseUser.uid;
-    const isOwnerEmail =
-      firebaseUser.email?.toLowerCase() === OWNER_EMAIL && firebaseUser.emailVerified;
-    const profileRef = doc(db, 'profiles', uid);
-    const privateRef = doc(db, 'users', uid);
-    const adminRef = doc(db, 'admins', uid);
+  const uid = user?.id ?? null;
 
-    try {
-      const existingProfile = await getDoc(profileRef);
-      if (!existingProfile.exists()) {
-        const displayName = (firebaseUser.displayName || (isOwnerEmail ? 'Sagaet' : 'Globon Member'))
-          .trim()
-          .slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX);
-        const username = isOwnerEmail
-          ? OWNER_USERNAME
-          : sanitizeUsername(firebaseUser.email?.split('@')[0] || displayName, uid);
-        const avatarUrl =
-          firebaseUser.photoURL && firebaseUser.photoURL.length <= SCHEMA_LIMITS.AVATAR_URL_MAX
-            ? firebaseUser.photoURL
-            : '';
+  // Fetch all social data for the authenticated user
+  const fetchAllData = useCallback(async (activeUid: string) => {
+    const [
+      profilesRes,
+      postsRes,
+      storiesRes,
+      followsRes,
+      likesRes,
+      commentsRes,
+      notifsRes,
+      msgsRes,
+    ] = await Promise.all([
+      supabase.from('profiles').select('*').eq('is_public', true).limit(100),
+      supabase
+        .from('posts')
+        .select('*')
+        .eq('visibility', 'public')
+        .order('created_at', { ascending: false })
+        .limit(60),
+      supabase
+        .from('stories')
+        .select('*')
+        .eq('visibility', 'public')
+        .order('created_at', { ascending: false })
+        .limit(35),
+      supabase.from('follows').select('following_id').eq('follower_id', activeUid).limit(200),
+      supabase.from('post_likes').select('post_id').eq('user_id', activeUid).limit(200),
+      supabase.from('comments').select('*').order('created_at', { ascending: true }).limit(400),
+      supabase
+        .from('notifications')
+        .select('*')
+        .eq('recipient_id', activeUid)
+        .order('created_at', { ascending: false })
+        .limit(50),
+      supabase
+        .from('messages')
+        .select('*')
+        .or(`sender_id.eq.${activeUid},recipient_id.eq.${activeUid}`)
+        .order('created_at', { ascending: true })
+        .limit(200),
+    ]);
 
-        const batch = writeBatch(db);
-        batch.set(privateRef, {
-          uid,
-          email: (firebaseUser.email || 'member@globon.app').slice(0, 200),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(profileRef, {
-          uid,
-          displayName,
-          username,
-          bio: '',
-          avatarUrl,
-          avatarKind: 'image',
-          role: isOwnerEmail ? 'owner' : 'member',
-          postsCount: 0,
-          followersCount: 0,
-          followingCount: 0,
-          isPublic: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        if (isOwnerEmail) {
-          batch.set(adminRef, {
-            uid,
-            role: 'owner',
-            grantedBy: uid,
-            active: true,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        await batch.commit();
-      } else if (isOwnerEmail) {
-        const data = existingProfile.data();
-        const existingAdmin = await getDoc(adminRef);
-        const needsProfileUpgrade = data.role !== 'owner' || !data.avatarKind;
+    if (
+      isSchemaMissingError(profilesRes.error) ||
+      isSchemaMissingError(postsRes.error) ||
+      isSchemaMissingError(storiesRes.error)
+    ) {
+      setNeedsSchemaSetup(true);
+      return;
+    }
 
-        if (needsProfileUpgrade || !existingAdmin.exists()) {
-          const batch = writeBatch(db);
-          if (needsProfileUpgrade) {
-            batch.update(profileRef, {
-              role: 'owner',
-              avatarKind: normalizeMediaKind(data.avatarKind),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          if (!existingAdmin.exists()) {
-            batch.set(adminRef, {
-              uid,
-              role: 'owner',
-              grantedBy: uid,
-              active: true,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          await batch.commit();
-        }
-      } else {
-        // Backfill missing avatarKind/role on pre-existing regular member docs
-        const data = existingProfile.data();
-        if (!data.avatarKind || !data.role) {
-          await updateDoc(profileRef, {
-            avatarKind: normalizeMediaKind(data.avatarKind),
-            role: normalizeRole(data.role),
-            updatedAt: serverTimestamp(),
-          });
-        }
+    setNeedsSchemaSetup(false);
+
+    if (!profilesRes.error && profilesRes.data) {
+      setAllProfiles(profilesRes.data.map((r) => mapProfileRow(r as Record<string, unknown>)));
+    }
+    if (!postsRes.error && postsRes.data) {
+      setAllPosts(postsRes.data.map((r) => mapPostRow(r as Record<string, unknown>)));
+    }
+    if (!storiesRes.error && storiesRes.data) {
+      setAllStories(storiesRes.data.map((r) => mapStoryRow(r as Record<string, unknown>)));
+    }
+    if (!followsRes.error && followsRes.data) {
+      setFollowingIds(new Set(followsRes.data.map((r) => String(r.following_id))));
+    }
+    if (!likesRes.error && likesRes.data) {
+      setLikedPostIds(new Set(likesRes.data.map((r) => String(r.post_id))));
+    }
+    if (!commentsRes.error && commentsRes.data) {
+      const grouped: Record<string, GlobonComment[]> = {};
+      for (const row of commentsRes.data) {
+        const c = mapCommentRow(row as Record<string, unknown>);
+        if (!grouped[c.postId]) grouped[c.postId] = [];
+        grouped[c.postId].push(c);
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `profiles/${uid}`);
+      setCommentsByPost(grouped);
+    }
+    if (!notifsRes.error && notifsRes.data) {
+      setAllNotifications(
+        notifsRes.data.map((r) => mapNotificationRow(r as Record<string, unknown>))
+      );
+    }
+    if (!msgsRes.error && msgsRes.data) {
+      setAllMessages(msgsRes.data.map((r) => mapMessageRow(r as Record<string, unknown>)));
     }
   }, []);
 
-  // Auth listener
+  // Ensure Supabase profile row & Owner/Admin RBAC for @sagaet000
+  const ensureUserProfile = useCallback(
+    async (supaUser: User) => {
+      const activeUid = supaUser.id;
+      const email = supaUser.email?.toLowerCase() || '';
+      const isOwnerEmail = email === OWNER_EMAIL;
+
+      const { data: existing, error: fetchErr } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('uid', activeUid)
+        .maybeSingle();
+
+      if (isSchemaMissingError(fetchErr)) {
+        setNeedsSchemaSetup(true);
+        return;
+      }
+
+      if (!existing) {
+        const meta = supaUser.user_metadata || {};
+        const rawName = String(
+          meta.full_name || meta.name || meta.display_name || (isOwnerEmail ? 'Sagaet' : 'Globon Member')
+        ).trim();
+        const displayName = rawName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX) || 'Globon Member';
+        const username = isOwnerEmail
+          ? OWNER_USERNAME
+          : sanitizeUsername(email.split('@')[0] || displayName, activeUid);
+        const rawAvatar = String(meta.avatar_url || meta.picture || '');
+        const avatarUrl = rawAvatar.length <= SCHEMA_LIMITS.AVATAR_URL_MAX ? rawAvatar : '';
+
+        const { error: insertErr } = await supabase.from('profiles').insert({
+          uid: activeUid,
+          display_name: displayName,
+          username,
+          bio: '',
+          avatar_url: avatarUrl,
+          avatar_kind: 'image',
+          role: isOwnerEmail ? 'owner' : 'member',
+          posts_count: 0,
+          followers_count: 0,
+          following_count: 0,
+          is_public: true,
+        });
+
+        if (isSchemaMissingError(insertErr)) {
+          setNeedsSchemaSetup(true);
+          return;
+        }
+      } else if (isOwnerEmail && existing.role !== 'owner') {
+        await supabase
+          .from('profiles')
+          .update({ role: 'owner', updated_at: new Date().toISOString() })
+          .eq('uid', activeUid);
+      }
+
+      await fetchAllData(activeUid);
+    },
+    [fetchAllData]
+  );
+
+  // Supabase Auth session listener
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
+    let mounted = true;
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      const current = data.session?.user ?? null;
+      setUser(current);
       setAuthReady(true);
-      if (firebaseUser) {
+      if (current) {
+        void ensureUserProfile(current);
+      }
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser) {
         setAuthError(null);
-        void ensureUserProfile(firebaseUser);
+        setAuthNotice(null);
+        void ensureUserProfile(nextUser);
       } else {
+        setNeedsSchemaSetup(false);
         setAllProfiles([]);
         setAllPosts([]);
         setAllStories([]);
@@ -224,11 +367,14 @@ export function useGlobonStore() {
         setSavedPostIds(new Set());
       }
     });
-    return unsub;
+
+    return () => {
+      mounted = false;
+      sub.subscription.unsubscribe();
+    };
   }, [ensureUserProfile]);
 
-  const uid = user?.uid ?? null;
-
+  // Restore saved bookmarks from localStorage
   useEffect(() => {
     if (!uid) return;
     try {
@@ -244,293 +390,53 @@ export function useGlobonStore() {
     }
   }, [uid]);
 
-  // Authenticated Firestore real-time subscriptions
+  // Supabase Realtime subscriptions for instant live updates across devices
   useEffect(() => {
-    if (!authReady || !uid) return;
+    if (!authReady || !uid || needsSchemaSetup) return;
 
-    const unsubs: (() => void)[] = [];
-
-    const profilesQ = query(
-      collection(db, 'profiles'),
-      where('isPublic', '==', true),
-      limit(50)
-    );
-    unsubs.push(
-      onSnapshot(
-        profilesQ,
-        (snap) => {
-          const items: GlobonProfile[] = snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              uid: d.id,
-              displayName: String(data.displayName || 'Globon Member'),
-              username: String(data.username || 'member'),
-              bio: String(data.bio || ''),
-              avatarUrl: String(data.avatarUrl || ''),
-              avatarKind: normalizeMediaKind(data.avatarKind),
-              role: normalizeRole(data.role),
-              postsCount: Number(data.postsCount || 0),
-              followersCount: Number(data.followersCount || 0),
-              followingCount: Number(data.followingCount || 0),
-              isPublic: Boolean(data.isPublic),
-            };
-          });
-          setAllProfiles(items);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'profiles')
-      )
-    );
-
-    const postsQ = query(
-      collection(db, 'posts'),
-      where('visibility', '==', 'public'),
-      limit(40)
-    );
-    unsubs.push(
-      onSnapshot(
-        postsQ,
-        (snap) => {
-          const items: GlobonPost[] = snap.docs
-            .map((d) => {
-              const data = d.data();
-              const images = Array.isArray(data.images) ? data.images.map(String) : [];
-              const rawKinds = Array.isArray(data.mediaKinds) ? data.mediaKinds : [];
-              const mediaKinds: MediaKind[] = images.map((_, idx) =>
-                normalizeMediaKind(rawKinds[idx])
-              );
-              return {
-                id: d.id,
-                authorId: String(data.authorId || ''),
-                authorName: String(data.authorName || 'Globon Member'),
-                authorUsername: String(data.authorUsername || 'member'),
-                authorAvatar: String(data.authorAvatar || ''),
-                community: String(data.community || 'globon'),
-                content: String(data.content || ''),
-                mentions: Array.isArray(data.mentions) ? data.mentions.map(String) : [],
-                images,
-                mediaKinds,
-                visibility: 'public' as const,
-                likesCount: Number(data.likesCount || 0),
-                commentsCount: Number(data.commentsCount || 0),
-                createdAtMs: toMillis(data.createdAt),
-              };
-            })
-            .sort((a, b) => b.createdAtMs - a.createdAtMs);
-          setAllPosts(items);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'posts')
-      )
-    );
-
-    const storiesQ = query(
-      collection(db, 'stories'),
-      where('visibility', '==', 'public'),
-      limit(25)
-    );
-    unsubs.push(
-      onSnapshot(
-        storiesQ,
-        (snap) => {
-          const items: GlobonStory[] = snap.docs
-            .map((d) => {
-              const data = d.data();
-              return {
-                id: d.id,
-                authorId: String(data.authorId || ''),
-                authorName: String(data.authorName || 'Globon Member'),
-                authorUsername: String(data.authorUsername || 'member'),
-                authorAvatar: String(data.authorAvatar || ''),
-                mediaUrl: String(data.mediaUrl || ''),
-                mediaKind: normalizeMediaKind(data.mediaKind),
-                caption: String(data.caption || ''),
-                visibility: 'public' as const,
-                createdAtMs: toMillis(data.createdAt),
-              };
-            })
-            .sort((a, b) => b.createdAtMs - a.createdAtMs);
-          setAllStories(items);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'stories')
-      )
-    );
-
-    const followsQ = query(
-      collection(db, 'follows'),
-      where('followerId', '==', uid),
-      limit(100)
-    );
-    unsubs.push(
-      onSnapshot(
-        followsQ,
-        (snap) => {
-          const ids = new Set<string>();
-          snap.docs.forEach((d) => {
-            const target = d.data().followingId;
-            if (typeof target === 'string') ids.add(target);
-          });
-          setFollowingIds(ids);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'follows')
-      )
-    );
-
-    const notifsQ = query(
-      collection(db, 'notifications'),
-      where('recipientId', '==', uid),
-      limit(30)
-    );
-    unsubs.push(
-      onSnapshot(
-        notifsQ,
-        (snap) => {
-          const items: GlobonNotification[] = snap.docs
-            .map((d) => {
-              const data = d.data();
-              return {
-                id: d.id,
-                recipientId: String(data.recipientId || uid),
-                actorId: String(data.actorId || ''),
-                actorName: String(data.actorName || 'Member'),
-                actorAvatar: String(data.actorAvatar || ''),
-                type: (data.type as GlobonNotification['type']) || 'like',
-                message: String(data.message || ''),
-                read: Boolean(data.read),
-                createdAtMs: toMillis(data.createdAt),
-              };
-            })
-            .sort((a, b) => b.createdAtMs - a.createdAtMs);
-          setAllNotifications(items);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
-      )
-    );
-
-    let sentMsgs: GlobonMessage[] = [];
-    let recvMsgs: GlobonMessage[] = [];
-    const mergeMsgs = () => {
-      const map = new Map<string, GlobonMessage>();
-      [...sentMsgs, ...recvMsgs].forEach((m) => map.set(m.id, m));
-      setAllMessages(Array.from(map.values()).sort((a, b) => a.createdAtMs - b.createdAtMs));
-    };
-
-    const sentQ = query(collection(db, 'messages'), where('senderId', '==', uid), limit(30));
-    const recvQ = query(collection(db, 'messages'), where('recipientId', '==', uid), limit(30));
-
-    unsubs.push(
-      onSnapshot(
-        sentQ,
-        (snap) => {
-          sentMsgs = snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              senderId: String(data.senderId),
-              recipientId: String(data.recipientId),
-              senderName: String(data.senderName || 'You'),
-              senderAvatar: String(data.senderAvatar || ''),
-              text: String(data.text || ''),
-              createdAtMs: toMillis(data.createdAt),
-            };
-          });
-          mergeMsgs();
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        recvQ,
-        (snap) => {
-          recvMsgs = snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              senderId: String(data.senderId),
-              recipientId: String(data.recipientId),
-              senderName: String(data.senderName || 'Member'),
-              senderAvatar: String(data.senderAvatar || ''),
-              text: String(data.text || ''),
-              createdAtMs: toMillis(data.createdAt),
-            };
-          });
-          mergeMsgs();
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
-      )
-    );
+    const channel = supabase
+      .channel(`globon-live-${uid}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+        void fetchAllData(uid);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, () => {
+        void fetchAllData(uid);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stories' }, () => {
+        void fetchAllData(uid);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => {
+        void fetchAllData(uid);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => {
+        void fetchAllData(uid);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, () => {
+        void fetchAllData(uid);
+      })
+      .subscribe();
 
     return () => {
-      unsubs.forEach((fn) => fn());
+      void supabase.removeChannel(channel);
     };
-  }, [authReady, uid]);
-
-  // One-time load of like status & comments for loaded posts
-  useEffect(() => {
-    if (!uid || allPosts.length === 0) return;
-    let cancelled = false;
-
-    const loadPostExtras = async () => {
-      const liked = new Set<string>();
-      const commentsMap: Record<string, GlobonComment[]> = {};
-
-      await Promise.all(
-        allPosts.slice(0, 20).map(async (p) => {
-          try {
-            const likeSnap = await getDoc(doc(db, 'posts', p.id, 'likes', uid));
-            if (likeSnap.exists()) liked.add(p.id);
-
-            const commentsQ = query(
-              collection(db, 'posts', p.id, 'comments'),
-              where('postId', '==', p.id),
-              limit(25)
-            );
-            const commentsSnap = await getDocs(commentsQ);
-            commentsMap[p.id] = commentsSnap.docs
-              .map((d) => {
-                const data = d.data();
-                return {
-                  id: d.id,
-                  postId: p.id,
-                  authorId: String(data.authorId || ''),
-                  authorName: String(data.authorName || 'Member'),
-                  authorAvatar: String(data.authorAvatar || ''),
-                  text: String(data.text || ''),
-                  createdAtMs: toMillis(data.createdAt),
-                };
-              })
-              .sort((a, b) => a.createdAtMs - b.createdAtMs);
-          } catch (err) {
-            handleFirestoreError(err, OperationType.GET, `posts/${p.id}`);
-          }
-        })
-      );
-
-      if (!cancelled) {
-        setLikedPostIds(liked);
-        setCommentsByPost(commentsMap);
-      }
-    };
-
-    void loadPostExtras();
-    return () => {
-      cancelled = true;
-    };
-  }, [uid, allPosts]);
+  }, [authReady, uid, needsSchemaSetup, fetchAllData]);
 
   const currentProfile: GlobonProfile | null = useMemo(() => {
     if (!uid) return null;
     const isOwnerEmail = user?.email?.toLowerCase() === OWNER_EMAIL;
     const found = allProfiles.find((p) => p.uid === uid);
     if (found) return found;
+    const meta = user?.user_metadata || {};
     return {
       uid,
-      displayName: user?.displayName || (isOwnerEmail ? 'Sagaet' : 'Globon Member'),
+      displayName: String(
+        meta.full_name || meta.name || (isOwnerEmail ? 'Sagaet' : 'Globon Member')
+      ),
       username: isOwnerEmail
         ? OWNER_USERNAME
         : sanitizeUsername(user?.email?.split('@')[0] || 'member', uid),
       bio: '',
-      avatarUrl: user?.photoURL || '',
+      avatarUrl: String(meta.avatar_url || meta.picture || ''),
       avatarKind: 'image',
       role: isOwnerEmail ? 'owner' : 'member',
       postsCount: 0,
@@ -553,51 +459,117 @@ export function useGlobonStore() {
     ) => {
       if (!uid || !currentProfile || recipientId === uid) return;
       const notifId = makeCleanId('notif');
-      try {
-        await setDoc(doc(db, 'notifications', notifId), {
-          recipientId,
-          actorId: uid,
-          actorName: currentProfile.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
-          actorAvatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
-          type,
-          message: message.slice(0, SCHEMA_LIMITS.NOTIFICATION_MSG_MAX),
-          read: false,
-          createdAt: serverTimestamp(),
-        });
-      } catch {
-        // Non-blocking notification failure
-      }
+      await supabase.from('notifications').insert({
+        id: notifId,
+        recipient_id: recipientId,
+        actor_id: uid,
+        actor_name: currentProfile.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
+        actor_avatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
+        type,
+        message: message.slice(0, SCHEMA_LIMITS.NOTIFICATION_MSG_MAX),
+        read: false,
+      });
     },
     [uid, currentProfile]
   );
 
   // --- Auth Actions ---
-  const handleSignIn = useCallback(async (): Promise<boolean> => {
+  const handleSignInWithEmail = useCallback(
+    async (email: string, password: string): Promise<boolean> => {
+      setAuthBusy(true);
+      setAuthError(null);
+      setAuthNotice(null);
+      try {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (error) {
+          if (error.message.toLowerCase().includes('invalid login credentials')) {
+            setAuthError('E-posta veya şifre hatalı. Hesabınız yoksa "Create Account" sekmesinden kayıt olun.');
+          } else if (error.message.toLowerCase().includes('email not confirmed')) {
+            setAuthError('E-posta adresiniz henüz onaylanmamış. Gelen kutunuzdaki onay bağlantısına tıklayın.');
+          } else {
+            setAuthError(error.message);
+          }
+          return false;
+        }
+        showToast('Welcome to Globon');
+        return true;
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleSignUpWithEmail = useCallback(
+    async (email: string, password: string, displayName: string): Promise<boolean> => {
+      setAuthBusy(true);
+      setAuthError(null);
+      setAuthNotice(null);
+      try {
+        const cleanName = displayName.trim().slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX) || 'Globon Member';
+        const { data, error } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            emailRedirectTo: window.location.origin,
+            data: { full_name: cleanName },
+          },
+        });
+        if (error) {
+          setAuthError(error.message);
+          return false;
+        }
+        if (data.session) {
+          showToast('Welcome to Globon');
+          return true;
+        }
+        setAuthNotice(
+          'Hesap oluşturuldu! E-posta kutunuzdaki onay linkine tıkladıktan sonra giriş yapabilirsiniz.'
+        );
+        return false;
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleSignInWithGoogle = useCallback(async (): Promise<boolean> => {
     setAuthBusy(true);
     setAuthError(null);
+    setAuthNotice(null);
     try {
-      await signInWithPopup(auth, googleProvider);
-      showToast('Welcome to Globon');
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to sign in.';
-      if (msg.includes('popup-closed-by-user')) {
-        setAuthError('Sign-in window was closed before completing.');
-      } else if (msg.includes('popup-blocked')) {
-        setAuthError('Pop-up was blocked by your browser. Please allow pop-ups and try again.');
-      } else {
-        setAuthError('Could not sign in with Google right now. Please try again.');
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: window.location.origin,
+          queryParams: { prompt: 'select_account' },
+        },
+      });
+      if (error) {
+        if (error.message.toLowerCase().includes('provider is not enabled')) {
+          setAuthError(
+            'Google girişi Supabase panelinde henüz açılmamış. E-posta & şifre ile hemen giriş yapabilir veya Supabase → Authentication → Providers → Google ayarını açabilirsiniz.'
+          );
+        } else {
+          setAuthError(error.message);
+        }
+        return false;
       }
-      return false;
+      return true;
     } finally {
       setAuthBusy(false);
     }
-  }, [showToast]);
+  }, []);
 
   const handleSignOut = useCallback(async (): Promise<boolean> => {
     setAuthBusy(true);
     try {
-      await signOut(auth);
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
       return true;
     } catch {
       showToast('Unable to log out right now.');
@@ -607,38 +579,32 @@ export function useGlobonStore() {
     }
   }, [showToast]);
 
+  const recheckSchemaSetup = useCallback(async () => {
+    if (!user) return;
+    await ensureUserProfile(user);
+  }, [user, ensureUserProfile]);
+
   // --- Owner/Admin Role Management ---
   const setMemberAdminRole = useCallback(
     async (target: GlobonProfile, makeAdmin: boolean) => {
       if (!uid || !isOwner || target.uid === uid) return;
       const newRole: UserRole = makeAdmin ? 'admin' : 'member';
-      try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'profiles', target.uid), {
-          role: newRole,
-          updatedAt: serverTimestamp(),
-        });
-        if (makeAdmin) {
-          batch.set(doc(db, 'admins', target.uid), {
-            uid: target.uid,
-            role: 'admin',
-            grantedBy: uid,
-            active: true,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          batch.delete(doc(db, 'admins', target.uid));
-        }
-        await batch.commit();
-        showToast(
-          makeAdmin
-            ? `Granted Admin role to @${target.username}`
-            : `Removed Admin role from @${target.username}`
-        );
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `admins/${target.uid}`);
+      const { error } = await supabase
+        .from('profiles')
+        .update({ role: newRole, updated_at: new Date().toISOString() })
+        .eq('uid', target.uid);
+      if (error) {
+        showToast(`Role update failed: ${error.message}`);
+        return;
       }
+      setAllProfiles((prev) =>
+        prev.map((p) => (p.uid === target.uid ? { ...p, role: newRole } : p))
+      );
+      showToast(
+        makeAdmin
+          ? `Granted Admin role to @${target.username}`
+          : `Removed Admin role from @${target.username}`
+      );
     },
     [uid, isOwner, showToast]
   );
@@ -666,120 +632,105 @@ export function useGlobonStore() {
         payload.community.trim().slice(0, SCHEMA_LIMITS.COMMUNITY_MAX) || 'globon';
 
       const postId = makeCleanId('post');
-      const postRef = doc(db, 'posts', postId);
-      const profileRef = doc(db, 'profiles', uid);
-      try {
-        await setDoc(postRef, {
-          authorId: uid,
-          authorName: safeAuthorName,
-          authorUsername: safeAuthorUsername,
-          authorAvatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
-          community: safeCommunity,
-          content: payload.content.slice(0, SCHEMA_LIMITS.POST_CONTENT_MAX),
-          mentions,
-          images: safeImages,
-          mediaKinds: safeKinds,
-          visibility: 'public',
-          likesCount: 0,
-          commentsCount: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      const { error } = await supabase.from('posts').insert({
+        id: postId,
+        author_id: uid,
+        author_name: safeAuthorName,
+        author_username: safeAuthorUsername,
+        author_avatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
+        community: safeCommunity,
+        content: payload.content.slice(0, SCHEMA_LIMITS.POST_CONTENT_MAX),
+        mentions,
+        images: safeImages,
+        media_kinds: safeKinds,
+        visibility: 'public',
+        likes_count: 0,
+        comments_count: 0,
+      });
 
-        try {
-          await updateDoc(profileRef, {
-            postsCount: increment(1),
-            updatedAt: serverTimestamp(),
-          });
-        } catch {
-          // Non-blocking counter sync if profile bootstrap is still settling
-        }
-
-        for (const handle of mentions) {
-          const matched = allProfiles.find(
-            (p) => p.username.toLowerCase() === handle.toLowerCase()
-          );
-          if (matched && matched.uid !== uid) {
-            void createNotification(
-              matched.uid,
-              'mention',
-              `mentioned you in ${safeCommunity}`
-            );
-          }
-        }
-
-        showToast('Post published to Globon');
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `posts/${postId}`);
+      if (error) {
+        throw new Error(error.message);
       }
+
+      await supabase
+        .from('profiles')
+        .update({
+          posts_count: currentProfile.postsCount + 1,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('uid', uid);
+
+      for (const handle of mentions) {
+        const matched = allProfiles.find(
+          (p) => p.username.toLowerCase() === handle.toLowerCase()
+        );
+        if (matched && matched.uid !== uid) {
+          void createNotification(matched.uid, 'mention', `mentioned you in ${safeCommunity}`);
+        }
+      }
+
+      await fetchAllData(uid);
+      showToast('Post published to Globon');
     },
-    [uid, currentProfile, allProfiles, createNotification, showToast]
+    [uid, currentProfile, allProfiles, createNotification, fetchAllData, showToast]
   );
 
   const publishStory = useCallback(
     async (payload: { mediaUrl: string; mediaKind: MediaKind; caption: string }) => {
       if (!uid || !currentProfile) return;
       const storyId = makeCleanId('story');
-      try {
-        await setDoc(doc(db, 'stories', storyId), {
-          authorId: uid,
-          authorName: currentProfile.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
-          authorUsername: currentProfile.username.slice(0, SCHEMA_LIMITS.USERNAME_MAX),
-          authorAvatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
-          mediaUrl: payload.mediaUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
-          mediaKind: payload.mediaKind,
-          caption: payload.caption.slice(0, SCHEMA_LIMITS.STORY_CAPTION_MAX),
-          visibility: 'public',
-          createdAt: serverTimestamp(),
-        });
-        showToast('Story published');
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `stories/${storyId}`);
+      const { error } = await supabase.from('stories').insert({
+        id: storyId,
+        author_id: uid,
+        author_name: currentProfile.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
+        author_username: currentProfile.username.slice(0, SCHEMA_LIMITS.USERNAME_MAX),
+        author_avatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
+        media_url: payload.mediaUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
+        media_kind: payload.mediaKind,
+        caption: payload.caption.slice(0, SCHEMA_LIMITS.STORY_CAPTION_MAX),
+        visibility: 'public',
+      });
+      if (error) {
+        throw new Error(error.message);
       }
+      await fetchAllData(uid);
+      showToast('Story published');
     },
-    [uid, currentProfile, showToast]
+    [uid, currentProfile, fetchAllData, showToast]
   );
 
   const toggleLike = useCallback(
     async (post: GlobonPost) => {
       if (!uid) return;
       const alreadyLiked = likedPostIds.has(post.id);
-      const postRef = doc(db, 'posts', post.id);
-      const likeRef = doc(db, 'posts', post.id, 'likes', uid);
 
-      try {
-        const batch = writeBatch(db);
-        if (alreadyLiked) {
-          batch.delete(likeRef);
-          batch.update(postRef, {
-            likesCount: increment(-1),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          batch.set(likeRef, {
-            userId: uid,
-            createdAt: serverTimestamp(),
-          });
-          batch.update(postRef, {
-            likesCount: increment(1),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        await batch.commit();
-        setLikedPostIds((prev) => {
-          const next = new Set(prev);
-          if (alreadyLiked) next.delete(post.id);
-          else next.add(post.id);
-          return next;
-        });
-        if (!alreadyLiked && post.authorId !== uid) {
-          void createNotification(post.authorId, 'like', 'liked your post on Globon');
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `posts/${post.id}/likes/${uid}`);
+      // Optimistic UI update
+      setLikedPostIds((prev) => {
+        const next = new Set(prev);
+        if (alreadyLiked) next.delete(post.id);
+        else next.add(post.id);
+        return next;
+      });
+      setAllPosts((prev) =>
+        prev.map((p) =>
+          p.id === post.id
+            ? { ...p, likesCount: Math.max(0, p.likesCount + (alreadyLiked ? -1 : 1)) }
+            : p
+        )
+      );
+
+      const { error } = await supabase.rpc('globon_toggle_like', { p_post_id: post.id });
+      if (error) {
+        await fetchAllData(uid);
+        showToast('Could not update like right now.');
+        return;
+      }
+
+      if (!alreadyLiked && post.authorId !== uid) {
+        void createNotification(post.authorId, 'like', 'liked your post on Globon');
       }
     },
-    [uid, likedPostIds, createNotification]
+    [uid, likedPostIds, createNotification, fetchAllData, showToast]
   );
 
   const addComment = useCallback(
@@ -789,68 +740,63 @@ export function useGlobonStore() {
       if (!cleaned) return;
 
       const commentId = makeCleanId('comment');
-      const commentRef = doc(db, 'posts', post.id, 'comments', commentId);
-      const postRef = doc(db, 'posts', post.id);
-      try {
-        const batch = writeBatch(db);
-        batch.set(commentRef, {
-          postId: post.id,
-          authorId: uid,
-          authorName: currentProfile.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
-          authorAvatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
-          text: cleaned,
-          createdAt: serverTimestamp(),
-        });
-        batch.update(postRef, {
-          commentsCount: increment(1),
-          updatedAt: serverTimestamp(),
-        });
-        await batch.commit();
+      const { error } = await supabase.rpc('globon_add_comment', {
+        p_comment_id: commentId,
+        p_post_id: post.id,
+        p_author_name: currentProfile.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
+        p_author_avatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
+        p_text: cleaned,
+      });
 
-        const optimistic: GlobonComment = {
-          id: commentId,
-          postId: post.id,
-          authorId: uid,
-          authorName: currentProfile.displayName,
-          authorAvatar: currentProfile.avatarUrl,
-          text: cleaned,
-          createdAtMs: Date.now(),
-        };
-        setCommentsByPost((prev) => ({
-          ...prev,
-          [post.id]: [...(prev[post.id] || []), optimistic],
-        }));
+      if (error) {
+        showToast(`Could not add comment: ${error.message}`);
+        return;
+      }
 
-        if (post.authorId !== uid) {
-          void createNotification(post.authorId, 'comment', `replied: "${cleaned.slice(0, 60)}"`);
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `posts/${post.id}/comments/${commentId}`);
+      const optimistic: GlobonComment = {
+        id: commentId,
+        postId: post.id,
+        authorId: uid,
+        authorName: currentProfile.displayName,
+        authorAvatar: currentProfile.avatarUrl,
+        text: cleaned,
+        createdAtMs: Date.now(),
+      };
+      setCommentsByPost((prev) => ({
+        ...prev,
+        [post.id]: [...(prev[post.id] || []), optimistic],
+      }));
+      setAllPosts((prev) =>
+        prev.map((p) => (p.id === post.id ? { ...p, commentsCount: p.commentsCount + 1 } : p))
+      );
+
+      if (post.authorId !== uid) {
+        void createNotification(post.authorId, 'comment', `replied: "${cleaned.slice(0, 60)}"`);
       }
     },
-    [uid, currentProfile, createNotification]
+    [uid, currentProfile, createNotification, showToast]
   );
 
   const deletePost = useCallback(
     async (post: GlobonPost) => {
       if (!uid || (post.authorId !== uid && !isAdmin)) return;
-      try {
-        await deleteDoc(doc(db, 'posts', post.id));
-        const authorProfile = allProfiles.find((p) => p.uid === post.authorId);
-        if (authorProfile && authorProfile.postsCount > 0 && (post.authorId === uid || isAdmin)) {
-          try {
-            await updateDoc(doc(db, 'profiles', post.authorId), {
-              postsCount: increment(-1),
-              updatedAt: serverTimestamp(),
-            });
-          } catch {
-            // Non-blocking counter decrement
-          }
-        }
-        showToast('Post deleted');
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `posts/${post.id}`);
+      const { error } = await supabase.from('posts').delete().eq('id', post.id);
+      if (error) {
+        showToast(`Could not delete post: ${error.message}`);
+        return;
       }
+      const authorProfile = allProfiles.find((p) => p.uid === post.authorId);
+      if (authorProfile && authorProfile.postsCount > 0) {
+        await supabase
+          .from('profiles')
+          .update({
+            posts_count: Math.max(0, authorProfile.postsCount - 1),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('uid', post.authorId);
+      }
+      setAllPosts((prev) => prev.filter((p) => p.id !== post.id));
+      showToast('Post deleted');
     },
     [uid, isAdmin, allProfiles, showToast]
   );
@@ -864,108 +810,70 @@ export function useGlobonStore() {
       avatarKind: MediaKind;
     }) => {
       if (!uid) return;
-      const profileRef = doc(db, 'profiles', uid);
-      const isOwnerEmail =
-        user?.email?.toLowerCase() === OWNER_EMAIL && Boolean(user?.emailVerified);
-      try {
-        const snap = await getDoc(profileRef);
-        if (!snap.exists()) {
-          await setDoc(profileRef, {
-            uid,
-            displayName: updates.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
-            username: updates.username.slice(0, SCHEMA_LIMITS.USERNAME_MAX),
-            bio: updates.bio.slice(0, SCHEMA_LIMITS.BIO_MAX),
-            avatarUrl: updates.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
-            avatarKind: updates.avatarKind,
-            role: isOwnerEmail ? 'owner' : 'member',
-            postsCount: 0,
-            followersCount: 0,
-            followingCount: 0,
-            isPublic: true,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await updateDoc(profileRef, {
-            displayName: updates.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
-            username: updates.username.slice(0, SCHEMA_LIMITS.USERNAME_MAX),
-            bio: updates.bio.slice(0, SCHEMA_LIMITS.BIO_MAX),
-            avatarUrl: updates.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
-            avatarKind: updates.avatarKind,
-            updatedAt: serverTimestamp(),
-          });
-        }
-        showToast('Profile updated');
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `profiles/${uid}`);
+      const isOwnerEmail = user?.email?.toLowerCase() === OWNER_EMAIL;
+      const payload = {
+        uid,
+        display_name: updates.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
+        username: updates.username.slice(0, SCHEMA_LIMITS.USERNAME_MAX),
+        bio: updates.bio.slice(0, SCHEMA_LIMITS.BIO_MAX),
+        avatar_url: updates.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
+        avatar_kind: updates.avatarKind,
+        role: isOwnerEmail ? 'owner' : currentProfile?.role || 'member',
+        is_public: true,
+        updated_at: new Date().toISOString(),
+      };
+
+      const { error } = await supabase.from('profiles').upsert(payload, { onConflict: 'uid' });
+      if (error) {
+        throw new Error(error.message);
       }
+      await fetchAllData(uid);
+      showToast('Profile updated');
     },
-    [uid, user, showToast]
+    [uid, user, currentProfile, fetchAllData, showToast]
   );
 
   const toggleFollow = useCallback(
     async (target: GlobonProfile) => {
       if (!uid || target.uid === uid) return;
       const alreadyFollowing = followingIds.has(target.uid);
-      const followId = `${uid}_${target.uid}`;
-      const followRef = doc(db, 'follows', followId);
-      const targetProfileRef = doc(db, 'profiles', target.uid);
-      const myProfileRef = doc(db, 'profiles', uid);
 
-      try {
-        const batch = writeBatch(db);
-        if (alreadyFollowing) {
-          batch.delete(followRef);
-          batch.update(targetProfileRef, {
-            followersCount: increment(-1),
-            updatedAt: serverTimestamp(),
-          });
-          batch.update(myProfileRef, {
-            followingCount: increment(-1),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          batch.set(followRef, {
-            followerId: uid,
-            followingId: target.uid,
-            createdAt: serverTimestamp(),
-          });
-          batch.update(targetProfileRef, {
-            followersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          });
-          batch.update(myProfileRef, {
-            followingCount: increment(1),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        await batch.commit();
-        if (!alreadyFollowing) {
-          void createNotification(target.uid, 'follow', 'started following you on Globon');
-        }
-        showToast(
-          alreadyFollowing ? `Unfollowed @${target.username}` : `Following @${target.username}`
-        );
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `follows/${followId}`);
+      setFollowingIds((prev) => {
+        const next = new Set(prev);
+        if (alreadyFollowing) next.delete(target.uid);
+        else next.add(target.uid);
+        return next;
+      });
+
+      const { error } = await supabase.rpc('globon_toggle_follow', {
+        p_target_uid: target.uid,
+      });
+
+      if (error) {
+        await fetchAllData(uid);
+        showToast('Could not update follow status.');
+        return;
       }
+
+      if (!alreadyFollowing) {
+        void createNotification(target.uid, 'follow', 'started following you on Globon');
+      }
+      await fetchAllData(uid);
+      showToast(
+        alreadyFollowing ? `Unfollowed @${target.username}` : `Following @${target.username}`
+      );
     },
-    [uid, followingIds, createNotification, showToast]
+    [uid, followingIds, createNotification, fetchAllData, showToast]
   );
 
   const markAllNotificationsRead = useCallback(async () => {
     if (!uid || !allNotifications.some((n) => !n.read)) return;
-    try {
-      const batch = writeBatch(db);
-      allNotifications
-        .filter((n) => !n.read)
-        .forEach((n) => {
-          batch.update(doc(db, 'notifications', n.id), { read: true });
-        });
-      await batch.commit();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, 'notifications');
-    }
+    await supabase
+      .from('notifications')
+      .update({ read: true })
+      .eq('recipient_id', uid)
+      .eq('read', false);
+    setAllNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   }, [uid, allNotifications]);
 
   const sendMessage = useCallback(
@@ -975,20 +883,21 @@ export function useGlobonStore() {
       if (!cleaned) return;
 
       const msgId = makeCleanId('msg');
-      try {
-        await setDoc(doc(db, 'messages', msgId), {
-          senderId: uid,
-          recipientId: recipient.uid,
-          senderName: currentProfile.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
-          senderAvatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
-          text: cleaned,
-          createdAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `messages/${msgId}`);
+      const { error } = await supabase.from('messages').insert({
+        id: msgId,
+        sender_id: uid,
+        recipient_id: recipient.uid,
+        sender_name: currentProfile.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
+        sender_avatar: currentProfile.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
+        text: cleaned,
+      });
+      if (error) {
+        showToast(`Could not send message: ${error.message}`);
+        return;
       }
+      await fetchAllData(uid);
     },
-    [uid, currentProfile]
+    [uid, currentProfile, fetchAllData, showToast]
   );
 
   const toggleSavePost = useCallback(
@@ -1029,20 +938,38 @@ export function useGlobonStore() {
   const deleteStory = useCallback(
     async (story: GlobonStory) => {
       if (!uid || (story.authorId !== uid && !isAdmin)) return;
-      try {
-        await deleteDoc(doc(db, 'stories', story.id));
-        showToast('Story removed');
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `stories/${story.id}`);
+      const { error } = await supabase.from('stories').delete().eq('id', story.id);
+      if (error) {
+        showToast(`Could not delete story: ${error.message}`);
+        return;
       }
+      setAllStories((prev) => prev.filter((s) => s.id !== story.id));
+      showToast('Story removed');
     },
     [uid, isAdmin, showToast]
+  );
+
+  const migrateFromLegacyFirebase = useCallback(
+    async (onStatus?: (msg: string) => void): Promise<FirebaseMigrationSummary> => {
+      if (!uid || !isOwner) {
+        throw new Error('Only the Globon Owner can run legacy Firebase migration.');
+      }
+      const summary = await migrateLegacyFirebaseToSupabase(uid, onStatus);
+      await fetchAllData(uid);
+      showToast(
+        `Aktarıldı: ${summary.posts} gönderi, ${summary.profiles} profil, ${summary.mediaFiles} medya`
+      );
+      return summary;
+    },
+    [uid, isOwner, fetchAllData, showToast]
   );
 
   return {
     authReady,
     authBusy,
     authError,
+    authNotice,
+    needsSchemaSetup,
     user,
     isOwner,
     isAdmin,
@@ -1057,8 +984,12 @@ export function useGlobonStore() {
     likedPostIds,
     savedPostIds,
     followingIds,
-    handleSignIn,
+    handleSignInWithEmail,
+    handleSignUpWithEmail,
+    handleSignInWithGoogle,
     handleSignOut,
+    recheckSchemaSetup,
+    migrateFromLegacyFirebase,
     setMemberAdminRole,
     publishPost,
     publishStory,
