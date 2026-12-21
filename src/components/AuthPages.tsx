@@ -1,16 +1,13 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
   Film,
   ImagePlus,
-  Lock,
   LogOut,
-  Mail,
   Moon,
   ShieldCheck,
   Sun,
-  User as UserIcon,
 } from 'lucide-react';
 import { GlobonProfile } from '../types';
 import { MediaImage } from './MediaImage';
@@ -39,54 +36,21 @@ const GoogleMark: React.FC = () => (
 interface LoginPageProps {
   loading: boolean;
   error: string | null;
-  notice?: string | null;
   isDark: boolean;
   onToggleTheme: () => void;
-  onSignInWithEmail: (email: string, password: string) => Promise<void>;
-  onSignUpWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
-  onSignInWithGoogle: () => Promise<void>;
+  onSignIn: () => void;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   loading,
   error,
-  notice,
   isDark,
   onToggleTheme,
-  onSignInWithEmail,
-  onSignUpWithEmail,
-  onSignInWithGoogle,
+  onSignIn,
 }) => {
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
-  const [displayName, setDisplayName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [localError, setLocalError] = useState<string | null>(null);
-
-  const handleFormSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    const cleanEmail = email.trim();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      setLocalError('Lütfen geçerli bir e-posta adresi girin.');
-      return;
-    }
-    if (password.length < 6) {
-      setLocalError('Şifre en az 6 karakter olmalıdır.');
-      return;
-    }
-    if (mode === 'signup') {
-      await onSignUpWithEmail(cleanEmail, password, displayName);
-    } else {
-      await onSignInWithEmail(cleanEmail, password);
-    }
-  };
-
-  const activeError = localError || error;
-
   return (
     <div className="min-h-screen bg-[#ECEEF1] dark:bg-[#090B0E] flex items-center justify-center p-0 sm:p-6 transition-colors duration-200">
-      <div className="w-full sm:max-w-[960px] min-h-screen sm:min-h-[640px] bg-white dark:bg-[#151A22] dark:sm:border dark:sm:border-white/[0.06] sm:rounded-[36px] overflow-hidden globon-card-shadow grid grid-cols-1 lg:grid-cols-2 animate-globon-in">
+      <div className="w-full sm:max-w-[960px] min-h-screen sm:min-h-[620px] bg-white dark:bg-[#151A22] dark:sm:border dark:sm:border-white/[0.06] sm:rounded-[36px] overflow-hidden globon-card-shadow grid grid-cols-1 lg:grid-cols-2 animate-globon-in">
         {/* Left Atmospheric Mint Brand Panel */}
         <div className="globon-mint-wash-feed p-8 sm:p-10 flex flex-col justify-between relative overflow-hidden">
           <div className="flex items-center justify-between">
@@ -132,150 +96,46 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               Upload your own photos, videos, and stories.
             </h1>
             <p className="mt-2.5 text-sm text-[#5B6470] dark:text-[#9CA6B5] leading-relaxed max-w-[40ch]">
-              Sign in to customize your photo or video profile picture, share posts, and connect live on Globon.
+              Sign in with Google to customize your photo or video profile picture, share posts, and connect live on Globon.
             </p>
           </div>
         </div>
 
         {/* Right Clean Sign-In Column */}
-        <div className="p-8 sm:p-10 flex flex-col justify-center bg-white dark:bg-[#151A22]">
-          <div className="max-w-[350px] w-full mx-auto">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-[24px] font-bold tracking-[-0.02em] text-[#14161A] dark:text-[#F3F5F8]">
-                {mode === 'signin' ? 'Sign in to Globon' : 'Create your account'}
-              </h2>
-            </div>
+        <div className="p-8 sm:p-12 flex flex-col justify-center bg-white dark:bg-[#151A22]">
+          <div className="max-w-[340px] w-full mx-auto">
+            <h2 className="font-display text-[26px] font-bold tracking-[-0.02em] text-[#14161A] dark:text-[#F3F5F8]">
+              Sign in to Globon
+            </h2>
+            <p className="mt-2 text-sm text-[#8C939D] dark:text-[#8F99A8] leading-relaxed">
+              Your profile, uploaded media, stories, and messages sync across all your devices.
+            </p>
 
-            {/* Mode Switch */}
-            <div className="mt-4 grid grid-cols-2 p-1 rounded-full bg-[#F5F6F8] dark:bg-[#1C222D]">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('signin');
-                  setLocalError(null);
-                }}
-                className={`h-9 rounded-full text-xs font-semibold transition-all cursor-pointer ${
-                  mode === 'signin'
-                    ? 'bg-white dark:bg-[#262F3E] text-[#14161A] dark:text-[#F3F5F8] shadow-xs'
-                    : 'text-[#6B7280] dark:text-[#9AA4B2]'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('signup');
-                  setLocalError(null);
-                }}
-                className={`h-9 rounded-full text-xs font-semibold transition-all cursor-pointer ${
-                  mode === 'signup'
-                    ? 'bg-white dark:bg-[#262F3E] text-[#14161A] dark:text-[#F3F5F8] shadow-xs'
-                    : 'text-[#6B7280] dark:text-[#9AA4B2]'
-                }`}
-              >
-                Create Account
-              </button>
-            </div>
-
-            {activeError && (
+            {error && (
               <div
                 role="alert"
-                className="mt-4 px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-400 text-xs font-medium leading-relaxed"
+                className="mt-5 px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-400 text-xs font-medium leading-relaxed"
               >
-                {activeError}
+                {error}
               </div>
             )}
-
-            {notice && (
-              <div
-                role="status"
-                className="mt-4 px-4 py-3 rounded-2xl bg-[#EEFEF8] dark:bg-[#1AD99B]/15 text-[#146B4F] dark:text-[#6AF3CF] text-xs font-medium leading-relaxed"
-              >
-                {notice}
-              </div>
-            )}
-
-            <form onSubmit={handleFormSubmit} className="mt-5 space-y-3">
-              {mode === 'signup' && (
-                <div className="relative">
-                  <UserIcon className="w-4 h-4 text-[#8C939D] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Display name"
-                    maxLength={50}
-                    autoComplete="name"
-                    className="w-full h-12 pl-11 pr-4 rounded-2xl bg-[#F5F6F8] dark:bg-[#1C222D] text-sm text-[#14161A] dark:text-[#F3F5F8] placeholder:text-[#9CA3AF] dark:placeholder:text-[#6F7B8E] focus:outline-none focus:ring-2 focus:ring-[#1AD99B]"
-                  />
-                </div>
-              )}
-
-              <div className="relative">
-                <Mail className="w-4 h-4 text-[#8C939D] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="Email address"
-                  required
-                  autoComplete="email"
-                  className="w-full h-12 pl-11 pr-4 rounded-2xl bg-[#F5F6F8] dark:bg-[#1C222D] text-sm text-[#14161A] dark:text-[#F3F5F8] placeholder:text-[#9CA3AF] dark:placeholder:text-[#6F7B8E] focus:outline-none focus:ring-2 focus:ring-[#1AD99B]"
-                />
-              </div>
-
-              <div className="relative">
-                <Lock className="w-4 h-4 text-[#8C939D] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Password (min 6 chars)"
-                  required
-                  minLength={6}
-                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  className="w-full h-12 pl-11 pr-4 rounded-2xl bg-[#F5F6F8] dark:bg-[#1C222D] text-sm text-[#14161A] dark:text-[#F3F5F8] placeholder:text-[#9CA3AF] dark:placeholder:text-[#6F7B8E] focus:outline-none focus:ring-2 focus:ring-[#1AD99B]"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full h-12 rounded-full bg-[#1AD99B] hover:bg-[#14C58C] active:scale-[0.99] disabled:opacity-60 text-[#14161A] font-display text-[15px] font-bold globon-fab-shadow transition-all cursor-pointer"
-              >
-                {loading
-                  ? mode === 'signup'
-                    ? 'Creating account...'
-                    : 'Signing in...'
-                  : mode === 'signup'
-                    ? 'Create Globon Account'
-                    : 'Sign In'}
-              </button>
-            </form>
-
-            <div className="my-5 flex items-center gap-3">
-              <div className="flex-1 h-px bg-[#EEF0F3] dark:bg-white/[0.08]" />
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[#9CA3AF] dark:text-[#7D8796]">
-                or
-              </span>
-              <div className="flex-1 h-px bg-[#EEF0F3] dark:bg-white/[0.08]" />
-            </div>
 
             <button
               type="button"
-              onClick={() => void onSignInWithGoogle()}
+              onClick={onSignIn}
               disabled={loading}
-              className="w-full h-12 px-5 rounded-full bg-[#F5F6F8] dark:bg-[#1C222D] hover:bg-[#EAECEF] dark:hover:bg-[#242C3A] disabled:opacity-60 text-[#14161A] dark:text-[#F3F5F8] font-display text-sm font-semibold flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+              className="mt-7 w-full h-[54px] px-6 rounded-full bg-[#1AD99B] hover:bg-[#14C58C] active:scale-[0.99] disabled:opacity-60 text-[#14161A] font-display text-[15px] font-bold globon-fab-shadow flex items-center justify-center gap-3 transition-all cursor-pointer"
             >
-              <GoogleMark />
-              <span>Continue with Google</span>
+              <span className="w-8 h-8 rounded-full bg-white flex items-center justify-center shadow-xs">
+                <GoogleMark />
+              </span>
+              <span>{loading ? 'Signing in...' : 'Continue with Google'}</span>
             </button>
 
-            <div className="mt-6 pt-5 border-t border-[#EEF0F3] dark:border-white/[0.07] flex items-start gap-2.5 text-xs text-[#8C939D] dark:text-[#8F99A8] leading-relaxed">
+            <div className="mt-8 pt-6 border-t border-[#EEF0F3] dark:border-white/[0.07] flex items-start gap-3 text-xs text-[#8C939D] dark:text-[#8F99A8] leading-relaxed">
               <ShieldCheck className="w-4 h-4 text-[#1FB982] dark:text-[#30E3A9] shrink-0 mt-0.5" />
               <span>
-                Your profile, uploaded photos, videos, and messages sync live across devices.
+                Verified Google authentication keeps your Globon account secure.
               </span>
             </div>
           </div>
@@ -419,21 +279,22 @@ export const LoggedOutPage: React.FC<LoggedOutPageProps> = ({
         <div className="p-6 space-y-3 bg-white dark:bg-[#151A22]">
           <button
             type="button"
-            onClick={onGoToLogin}
+            onClick={onSignInAgain}
             disabled={loading}
-            className="w-full h-12 rounded-full bg-[#1AD99B] hover:bg-[#14C58C] disabled:opacity-60 text-[#14161A] font-display text-sm font-bold globon-fab-shadow flex items-center justify-center gap-2 transition-all cursor-pointer"
+            className="w-full h-12 rounded-full bg-[#1AD99B] hover:bg-[#14C58C] disabled:opacity-60 text-[#14161A] font-display text-sm font-bold globon-fab-shadow flex items-center justify-center gap-2.5 transition-all cursor-pointer"
           >
-            Back to Login page
+            <span className="w-7 h-7 rounded-full bg-white flex items-center justify-center">
+              <GoogleMark />
+            </span>
+            <span>{loading ? 'Signing in...' : 'Sign in with Google'}</span>
           </button>
 
           <button
             type="button"
-            onClick={onSignInAgain}
-            disabled={loading}
-            className="w-full h-11 rounded-full bg-[#F5F6F8] dark:bg-[#1C222D] hover:bg-[#EAECEF] dark:hover:bg-[#242C3A] text-[#14161A] dark:text-[#F3F5F8] text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            onClick={onGoToLogin}
+            className="w-full h-11 rounded-full bg-[#F5F6F8] dark:bg-[#1C222D] hover:bg-[#EAECEF] dark:hover:bg-[#242C3A] text-[#14161A] dark:text-[#F3F5F8] text-sm font-semibold transition-colors cursor-pointer"
           >
-            <GoogleMark />
-            <span>{loading ? 'Signing in...' : 'Sign in with Google'}</span>
+            Back to Login page
           </button>
         </div>
       </div>

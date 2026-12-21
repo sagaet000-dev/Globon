@@ -7,7 +7,7 @@ export const SCHEMA_LIMITS = {
   USERNAME_MAX: 30,
   USERNAME_PATTERN: /^[a-zA-Z0-9_.]+$/,
   BIO_MAX: 180,
-  AVATAR_URL_MAX: 500,
+  AVATAR_URL_MAX: 300,
   COMMUNITY_MAX: 30,
   POST_CONTENT_MAX: 500,
   POST_IMAGES_MAX: 3,
@@ -16,7 +16,7 @@ export const SCHEMA_LIMITS = {
   STORY_CAPTION_MAX: 140,
   NOTIFICATION_MSG_MAX: 160,
   MESSAGE_TEXT_MAX: 500,
-  MAX_VIDEO_BYTES: 25 * 1024 * 1024, // 25 MB max video upload on Supabase Storage
+  MAX_VIDEO_BYTES: 8 * 1024 * 1024, // 8 MB max video upload
   MAX_IMAGE_BYTES: 12 * 1024 * 1024, // 12 MB raw image before compression
 } as const;
 

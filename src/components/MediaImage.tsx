@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Image as ImageIcon, Play } from 'lucide-react';
 import { MediaKind } from '../types';
 import { inferMediaKindFromUrl } from '../utils/formatters';
-import { MEDIA_SCHEME, isSafeMediaUrl, resolveMediaUri } from '../utils/mediaUpload';
+import { MEDIA_SCHEME, resolveMediaUri } from '../utils/mediaUpload';
 
 interface MediaImageProps {
   src: string;
@@ -27,10 +27,11 @@ export const MediaImage: React.FC<MediaImageProps> = ({
   muted = true,
   showVideoBadge = false,
 }) => {
-  const safeInitial = src && !src.startsWith(MEDIA_SCHEME) && isSafeMediaUrl(src) ? src : '';
-  const [resolvedUrl, setResolvedUrl] = useState<string>(() => safeInitial);
+  const [resolvedUrl, setResolvedUrl] = useState<string>(() =>
+    src && !src.startsWith(MEDIA_SCHEME) ? src : ''
+  );
   const [resolvedKind, setResolvedKind] = useState<MediaKind>(() =>
-    inferMediaKindFromUrl(safeInitial, kind)
+    inferMediaKindFromUrl(src || '', kind)
   );
   const [loading, setLoading] = useState<boolean>(() => Boolean(src && src.startsWith(MEDIA_SCHEME)));
   const [failed, setFailed] = useState(false);
@@ -39,10 +40,9 @@ export const MediaImage: React.FC<MediaImageProps> = ({
     let cancelled = false;
     setFailed(false);
 
-    if (!src || !isSafeMediaUrl(src)) {
+    if (!src) {
       setResolvedUrl('');
       setLoading(false);
-      if (src) setFailed(true);
       return;
     }
 

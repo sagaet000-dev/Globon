@@ -32,7 +32,6 @@ import {
   LoginPage,
   LogoutConfirmPage,
 } from './components/AuthPages';
-import { SupabaseSetupCard } from './components/SupabaseSetupCard';
 
 export default function App() {
   const store = useGlobonStore();
@@ -144,7 +143,7 @@ export default function App() {
         isDark={isDark}
         onToggleTheme={toggleTheme}
         onSignInAgain={async () => {
-          const ok = await store.handleSignInWithGoogle();
+          const ok = await store.handleSignIn();
           if (ok) setJustLoggedOut(false);
         }}
         onGoToLogin={() => setJustLoggedOut(false)}
@@ -158,42 +157,15 @@ export default function App() {
       <LoginPage
         loading={store.authBusy}
         error={store.authError}
-        notice={store.authNotice}
         isDark={isDark}
         onToggleTheme={toggleTheme}
-        onSignInWithEmail={async (email, password) => {
-          const ok = await store.handleSignInWithEmail(email, password);
+        onSignIn={async () => {
+          const ok = await store.handleSignIn();
           if (ok) {
             setJustLoggedOut(false);
             setShowLogoutPage(false);
           }
         }}
-        onSignUpWithEmail={async (email, password, displayName) => {
-          const ok = await store.handleSignUpWithEmail(email, password, displayName);
-          if (ok) {
-            setJustLoggedOut(false);
-            setShowLogoutPage(false);
-          }
-        }}
-        onSignInWithGoogle={async () => {
-          const ok = await store.handleSignInWithGoogle();
-          if (ok) {
-            setJustLoggedOut(false);
-            setShowLogoutPage(false);
-          }
-        }}
-      />
-    );
-  }
-
-  // 3.5 One-time Supabase SQL Schema Setup Prompt (if tables not created yet)
-  if (store.needsSchemaSetup) {
-    return (
-      <SupabaseSetupCard
-        isDark={isDark}
-        onToggleTheme={toggleTheme}
-        onRecheck={store.recheckSchemaSetup}
-        onSignOut={() => void store.handleSignOut()}
       />
     );
   }
@@ -203,7 +175,7 @@ export default function App() {
     return (
       <LogoutConfirmPage
         profile={store.currentProfile}
-        userEmail={store.user.email ?? null}
+        userEmail={store.user.email}
         loading={store.authBusy}
         isDark={isDark}
         onToggleTheme={toggleTheme}
@@ -699,14 +671,13 @@ export default function App() {
 
       {showMenu && (
         <MenuDrawer
-          userEmail={store.user.email ?? null}
+          userEmail={store.user.email}
           role={store.currentProfile.role}
           savedCount={store.savedPostIds.size}
           showSavedOnly={showSavedOnly}
           isDark={isDark}
           onToggleTheme={toggleTheme}
           onToggleSavedOnly={() => setShowSavedOnly((prev) => !prev)}
-          onMigrateFirebase={store.isOwner ? store.migrateFromLegacyFirebase : undefined}
           onSignOut={() => setShowLogoutPage(true)}
           onClose={() => setShowMenu(false)}
         />
