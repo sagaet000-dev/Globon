@@ -132,6 +132,16 @@ AS $$
     );
 $$;
 
+CREATE OR REPLACE FUNCTION public.current_profile_role()
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT role FROM public.profiles WHERE uid = auth.uid()::text LIMIT 1;
+$$;
+
 -- 3. Enable Row-Level Security (RLS)
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.posts ENABLE ROW LEVEL SECURITY;
@@ -156,6 +166,7 @@ CREATE POLICY "profiles_insert_self_or_owner" ON public.profiles
     OR public.is_globon_owner()
   );
 
+DROP POLICY IF EXISTS "profiles_update_self_or_admin" ON public.profiles;
 DROP POLICY IF EXISTS "profiles_update_self_or_owner" ON public.profiles;
 CREATE POLICY "profiles_update_self_or_owner" ON public.profiles
   FOR UPDATE TO authenticated
@@ -164,7 +175,7 @@ CREATE POLICY "profiles_update_self_or_owner" ON public.profiles
     public.is_globon_owner()
     OR (
       uid = auth.uid()::text
-      AND role = (SELECT p.role FROM public.profiles p WHERE p.uid = auth.uid()::text)
+      AND role = coalesce(public.current_profile_role(), 'member')
     )
   );
 

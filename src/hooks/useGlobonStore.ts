@@ -817,26 +817,46 @@ export function useGlobonStore() {
     }) => {
       if (!uid) return;
       const isOwnerEmail = user?.email?.toLowerCase() === OWNER_EMAIL;
-      const payload = {
-        uid,
+      const nowIso = new Date().toISOString();
+      const editableFields = {
         display_name: updates.displayName.slice(0, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
         username: updates.username.slice(0, SCHEMA_LIMITS.USERNAME_MAX),
         bio: updates.bio.slice(0, SCHEMA_LIMITS.BIO_MAX),
         avatar_url: updates.avatarUrl.slice(0, SCHEMA_LIMITS.AVATAR_URL_MAX),
         avatar_kind: updates.avatarKind,
-        role: isOwnerEmail ? 'owner' : currentProfile?.role || 'member',
         is_public: true,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       };
 
-      const { error } = await supabase.from('profiles').upsert(payload, { onConflict: 'uid' });
-      if (error) {
-        throw new Error(error.message);
+      // Update existing row first without touching `role` so members & admins never trigger INSERT RLS via upsert
+      const { data: updatedRows, error: updateError } = await supabase
+        .from('profiles')
+        .update(editableFields)
+        .eq('uid', uid)
+        .select('uid');
+
+      if (updateError) {
+        throw new Error(updateError.message);
       }
+
+      if (!updatedRows || updatedRows.length === 0) {
+        const { error: insertError } = await supabase.from('profiles').insert({
+          uid,
+          ...editableFields,
+          role: isOwnerEmail ? 'owner' : 'member',
+          posts_count: 0,
+          followers_count: 0,
+          following_count: 0,
+        });
+        if (insertError) {
+          throw new Error(insertError.message);
+        }
+      }
+
       await fetchAllData(uid);
       showToast('Profile updated');
     },
-    [uid, user, currentProfile, fetchAllData, showToast]
+    [uid, user, fetchAllData, showToast]
   );
 
   const toggleFollow = useCallback(
